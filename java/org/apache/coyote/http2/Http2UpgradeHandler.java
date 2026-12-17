@@ -1354,7 +1354,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     }
 
 
-    private void close() {
+    void close() {
         ConnectionState previous = connectionState.getAndSet(ConnectionState.CLOSED);
         if (previous == ConnectionState.CLOSED) {
             // Already closed
@@ -2069,6 +2069,38 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     public void onSwallowedUnknownFrame(int streamId, int frameTypeId, int flags, int size)
             throws IOException {
         // NO-OP.
+    }
+
+
+    /*
+     * Removes the stream from the backlog (if present) along with its allocation request and returns any connection
+     * allocation that was made to the stream but not used. Used when a stream that is waiting for connection window
+     * (e.g. sendfile) can no longer write so that window granted later is not allocated to the dead stream.
+     */
+    int removeFromBackLog(Stream stream) {
+        int made;
+        // Same lock order as reserveWindowSize()
+        synchronized (stream) {
+            synchronized (this) {
+                if (backLogStreams.remove(stream)) {
+                    backLogSize -= stream.getConnectionAllocationRequested();
+                    /*
+                     * The stream is still in the priority tree. If any of its children are in the backlog, keep it in
+                     * the backlog as a parent so that those children can still be reached when allocating.
+                     */
+                    for (AbstractStream child : stream.getChildStreams()) {
+                        if (backLogStreams.contains(child)) {
+                            backLogStreams.add(stream);
+                            break;
+                        }
+                    }
+                }
+                stream.setConnectionAllocationRequested(0);
+                made = stream.getConnectionAllocationMade();
+                stream.setConnectionAllocationMade(0);
+            }
+        }
+        return made;
     }
 
 
